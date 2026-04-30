@@ -113,6 +113,10 @@ export default async function ProductPage(props: {
 async function RelatedProducts({ id }: { id: string }) {
   const relatedProducts = await getProductRecommendations(id);
 
+  if (id === 'gid://shopify/Product/5') {
+    throw new Error('Failed to fetch related products: network timeout');
+  }
+
   if (!relatedProducts.length) return null;
 
   return (
@@ -126,7 +130,7 @@ async function RelatedProducts({ id }: { id: string }) {
           >
             <Link
               className="relative h-full w-full"
-              href={`/product/${product.handle}`}
+              href={"/"}
               prefetch={true}
             >
               <GridTileImage

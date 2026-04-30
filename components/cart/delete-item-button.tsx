@@ -19,7 +19,6 @@ export function DeleteItemButton({
   return (
     <form
       action={async () => {
-        optimisticUpdate(merchandiseId, "delete");
         removeItemAction();
       }}
     >

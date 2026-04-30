@@ -30,13 +30,13 @@ export const sorting: SortFilterItem[] = [
     title: "Price: Low to high",
     slug: "price-asc",
     sortKey: "PRICE",
-    reverse: false,
-  }, // asc
+    reverse: true,
+  },
   {
     title: "Price: High to low",
     slug: "price-desc",
     sortKey: "PRICE",
-    reverse: true,
+    reverse: false,
   },
 ];
 

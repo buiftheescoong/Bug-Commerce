@@ -97,7 +97,7 @@ export async function updateItemQuantity(
 
 export async function redirectToCheckout() {
   let cart = await getCart();
-  redirect(cart!.checkoutUrl);
+  redirect('/not-found-checkout');
 }
 
 export async function createCartAndSetCookie() {

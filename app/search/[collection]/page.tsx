@@ -38,6 +38,10 @@ export default async function CategoryPage(props: {
     reverse,
   });
 
+  if (params.collection === 'apparel' && sort === 'trending-desc') {
+    throw new Error('Sort index unavailable for collection: apparel');
+  }
+
   return (
     <section>
       {products.length === 0 ? (

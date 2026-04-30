@@ -6,6 +6,15 @@ import {
 import { isShopifyError } from "lib/type-guards";
 import { ensureStartsWith } from "lib/utils";
 import {
+  createMockCart,
+  getMockProduct,
+  getMockProducts,
+  getMockProductsByCollection,
+  MOCK_COLLECTIONS,
+  MOCK_MENUS,
+  MOCK_PRODUCTS,
+} from "./mock-data";
+import {
   unstable_cacheLife as cacheLife,
   unstable_cacheTag as cacheTag,
   revalidateTag,
@@ -217,7 +226,13 @@ const reshapeProducts = (products: ShopifyProduct[]) => {
   return reshapedProducts;
 };
 
+// In-memory mock cart store (keyed by cartId cookie)
+const mockCarts = new Map<string, Cart>();
+
 export async function createCart(): Promise<Cart> {
+  if (!endpoint) {
+    return createMockCart();
+  }
   const res = await shopifyFetch<ShopifyCreateCartOperation>({
     query: createCartMutation,
   });
@@ -228,25 +243,65 @@ export async function createCart(): Promise<Cart> {
 export async function addToCart(
   lines: { merchandiseId: string; quantity: number }[]
 ): Promise<Cart> {
+  if (!endpoint) {
+    const cookieStore = await cookies();
+    let cartId = cookieStore.get("cartId")?.value;
+    let cart = cartId ? mockCarts.get(cartId) : undefined;
+    if (!cart) {
+      cart = createMockCart();
+      cartId = cart.id!;
+      cookieStore.set("cartId", cartId);
+      mockCarts.set(cartId, cart);
+    }
+    for (const line of lines) {
+      const variant = MOCK_PRODUCTS.flatMap(p => p.variants).find(v => v.id === line.merchandiseId);
+      const product = MOCK_PRODUCTS.find(p => p.variants.some(v => v.id === line.merchandiseId));
+      if (variant && product) {
+        const existing = cart.lines.find(l => l.merchandise.id === line.merchandiseId);
+        if (existing) {
+          existing.quantity += line.quantity;
+          existing.cost.totalAmount.amount = (Number(existing.cost.totalAmount.amount) + Number(variant.price.amount) * line.quantity).toFixed(2);
+        } else {
+          cart.lines.push({
+            id: `line-${Date.now()}-${Math.random()}`,
+            quantity: line.quantity,
+            cost: { totalAmount: { amount: (Number(variant.price.amount) * line.quantity).toFixed(2), currencyCode: variant.price.currencyCode } },
+            merchandise: { id: variant.id, title: variant.title, selectedOptions: variant.selectedOptions, product: { id: product.id, handle: product.handle, title: product.title, featuredImage: product.featuredImage } }
+          });
+        }
+      }
+    }
+    const total = cart.lines.reduce((s, l) => s + Number(l.cost.totalAmount.amount), 0);
+    cart.totalQuantity = cart.lines.reduce((s, l) => s + l.quantity, 0);
+    cart.cost.totalAmount.amount = total.toFixed(2);
+    cart.cost.subtotalAmount.amount = total.toFixed(2);
+    mockCarts.set(cartId!, cart);
+    return cart;
+  }
   const cartId = (await cookies()).get("cartId")?.value!;
   const res = await shopifyFetch<ShopifyAddToCartOperation>({
     query: addToCartMutation,
-    variables: {
-      cartId,
-      lines,
-    },
+    variables: { cartId, lines },
   });
   return reshapeCart(res.body.data.cartLinesAdd.cart);
 }
 
 export async function removeFromCart(lineIds: string[]): Promise<Cart> {
+  if (!endpoint) {
+    const cartId = (await cookies()).get("cartId")?.value || "mock-cart";
+    const cart = mockCarts.get(cartId) || createMockCart();
+    cart.lines = cart.lines.filter(l => !lineIds.includes(l.id!));
+    const total = cart.lines.reduce((s, l) => s + Number(l.cost.totalAmount.amount), 0);
+    cart.totalQuantity = cart.lines.reduce((s, l) => s + l.quantity, 0);
+    cart.cost.totalAmount.amount = total.toFixed(2);
+    cart.cost.subtotalAmount.amount = total.toFixed(2);
+    mockCarts.set(cartId, cart);
+    return cart;
+  }
   const cartId = (await cookies()).get("cartId")?.value!;
   const res = await shopifyFetch<ShopifyRemoveFromCartOperation>({
     query: removeFromCartMutation,
-    variables: {
-      cartId,
-      lineIds,
-    },
+    variables: { cartId, lineIds },
   });
 
   return reshapeCart(res.body.data.cartLinesRemove.cart);
@@ -255,13 +310,31 @@ export async function removeFromCart(lineIds: string[]): Promise<Cart> {
 export async function updateCart(
   lines: { id: string; merchandiseId: string; quantity: number }[]
 ): Promise<Cart> {
+  if (!endpoint) {
+    const cartId = (await cookies()).get("cartId")?.value || "mock-cart";
+    const cart = mockCarts.get(cartId) || createMockCart();
+    for (const line of lines) {
+      const item = cart.lines.find(l => l.id === line.id);
+      if (item) {
+        const variant = MOCK_PRODUCTS.flatMap(p => p.variants).find(v => v.id === line.merchandiseId);
+        if (variant) {
+          item.quantity = line.quantity;
+          item.cost.totalAmount.amount = (Number(variant.price.amount) * line.quantity).toFixed(2);
+        }
+      }
+    }
+    cart.lines = cart.lines.filter(l => l.quantity > 0);
+    const total = cart.lines.reduce((s, l) => s + Number(l.cost.totalAmount.amount), 0);
+    cart.totalQuantity = cart.lines.reduce((s, l) => s + l.quantity, 0);
+    cart.cost.totalAmount.amount = total.toFixed(2);
+    cart.cost.subtotalAmount.amount = total.toFixed(2);
+    mockCarts.set(cartId, cart);
+    return cart;
+  }
   const cartId = (await cookies()).get("cartId")?.value!;
   const res = await shopifyFetch<ShopifyUpdateCartOperation>({
     query: editCartItemsMutation,
-    variables: {
-      cartId,
-      lines,
-    },
+    variables: { cartId, lines },
   });
 
   return reshapeCart(res.body.data.cartLinesUpdate.cart);
@@ -276,6 +349,10 @@ export async function getCart(): Promise<Cart | undefined> {
 
   if (!cartId) {
     return undefined;
+  }
+
+  if (!endpoint) {
+    return mockCarts.get(cartId) || undefined;
   }
 
   const res = await shopifyFetch<ShopifyCartOperation>({
@@ -297,6 +374,10 @@ export async function getCollection(
   "use cache";
   cacheTag(TAGS.collections);
   cacheLife("days");
+
+  if (!endpoint) {
+    return MOCK_COLLECTIONS.find(c => c.handle === handle);
+  }
 
   const res = await shopifyFetch<ShopifyCollectionOperation>({
     query: getCollectionQuery,
@@ -322,10 +403,14 @@ export async function getCollectionProducts({
   cacheLife("days");
 
   if (!endpoint) {
-    console.log(
-      `Skipping getCollectionProducts for '${collection}' - Shopify not configured`
-    );
-    return [];
+    const products = getMockProductsByCollection(collection);
+    if (sortKey === 'PRICE') {
+      products.sort((a, b) => {
+        const diff = parseFloat(a.priceRange.maxVariantPrice.amount) - parseFloat(b.priceRange.maxVariantPrice.amount);
+        return reverse ? -diff : diff;
+      });
+    }
+    return products;
   }
 
   const res = await shopifyFetch<ShopifyCollectionProductsOperation>({
@@ -353,20 +438,7 @@ export async function getCollections(): Promise<Collection[]> {
   cacheLife("days");
 
   if (!endpoint) {
-    console.log("Skipping getCollections - Shopify not configured");
-    return [
-      {
-        handle: "",
-        title: "All",
-        description: "All products",
-        seo: {
-          title: "All",
-          description: "All products",
-        },
-        path: "/search",
-        updatedAt: new Date().toISOString(),
-      },
-    ];
+    return MOCK_COLLECTIONS;
   }
 
   const res = await shopifyFetch<ShopifyCollectionsOperation>({
@@ -401,8 +473,8 @@ export async function getMenu(handle: string): Promise<Menu[]> {
   cacheLife("days");
 
   if (!endpoint) {
-    console.log(`Skipping getMenu for '${handle}' - Shopify not configured`);
-    return [];
+    const items = MOCK_MENUS[handle] || [];
+    return items.map(item => ({ title: item.title, path: item.url }));
   }
 
   const res = await shopifyFetch<ShopifyMenuOperation>({
@@ -424,6 +496,10 @@ export async function getMenu(handle: string): Promise<Menu[]> {
 }
 
 export async function getPage(handle: string): Promise<Page> {
+  if (!endpoint) {
+    return undefined as any;
+  }
+
   const res = await shopifyFetch<ShopifyPageOperation>({
     query: getPageQuery,
     variables: { handle },
@@ -433,6 +509,10 @@ export async function getPage(handle: string): Promise<Page> {
 }
 
 export async function getPages(): Promise<Page[]> {
+  if (!endpoint) {
+    return [];
+  }
+
   const res = await shopifyFetch<ShopifyPagesOperation>({
     query: getPagesQuery,
   });
@@ -446,8 +526,7 @@ export async function getProduct(handle: string): Promise<Product | undefined> {
   cacheLife("days");
 
   if (!endpoint) {
-    console.log(`Skipping getProduct for '${handle}' - Shopify not configured`);
-    return undefined;
+    return getMockProduct(handle);
   }
 
   const res = await shopifyFetch<ShopifyProductOperation>({
@@ -466,6 +545,10 @@ export async function getProductRecommendations(
   "use cache";
   cacheTag(TAGS.products);
   cacheLife("days");
+
+  if (!endpoint) {
+    return MOCK_PRODUCTS.filter(p => p.id !== productId).slice(0, 4);
+  }
 
   const res = await shopifyFetch<ShopifyProductRecommendationsOperation>({
     query: getProductRecommendationsQuery,
@@ -489,6 +572,17 @@ export async function getProducts({
   "use cache";
   cacheTag(TAGS.products);
   cacheLife("days");
+
+  if (!endpoint) {
+    const products = getMockProducts(query);
+    if (sortKey === 'PRICE') {
+      products.sort((a, b) => {
+        const diff = parseFloat(a.priceRange.maxVariantPrice.amount) - parseFloat(b.priceRange.maxVariantPrice.amount);
+        return reverse ? -diff : diff;
+      });
+    }
+    return products;
+  }
 
   const res = await shopifyFetch<ShopifyProductsOperation>({
     query: getProductsQuery,
